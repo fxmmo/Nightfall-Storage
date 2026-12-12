@@ -165,67 +165,32 @@ function service.mkdir(self: any, paths: {string}): (boolean, any)
     return true, nil
 end
 
-getgenv().import = function(url: string?, path: string?, name: string?, asset: boolean?): any
-    local crt: any = nil
+getgenv().import = function(url: any, path: any, name: string?, asset: boolean?): any
+    if path == nil and name == nil then
+        local node = nil
 
-    if type(path) == "string" and path ~= "" then
-        local rootName = string.match(path, "^[^/]+")
-        local root, err = service.create(rootName)
-        if not root then return nil, err end
-        local rest = string.match(path, "^[^/]+/(.+)$")
-        if rest then
-            local okDir, errDir = root:mkdir({ rest })
-            if not okDir then return nil, errDir end
-            crt = resolve(root, rest)
-            if not crt then return nil, "path not found" end
-        else
-            crt = root
+        if type(url) == "table" then
+            node = url
+        elseif type(url) == "string" and not url:match("^https?://") then
+            local rootName, rest = url:match("^([^/]+)/*(.*)$")
+            if not rootName then return nil, "caminho vazio ou inválido" end
+
+            local root = roots[rootName]
+            if not root then return nil, "raiz não registrada: " .. rootName end
+
+            node = resolve(root, rest)
+            if not node then return nil, "caminho não encontrado: " .. url end
         end
-    else
-        crt = path
-    end
 
-    if url and crt and name then
-        local ok, res = pcall(game.HttpGet, game, url)
-        if not ok then return nil, res end
-        local f, err = crt:wrfile(name, res)
-        if not f then return nil, err end
-        if asset then return assetFrom(f) end
-        local okRun, out = runSource(f.Source)
-        if not okRun then return nil, out end
-        return out
-    end
-
-    if type(url) == "string" and url:sub(1, 4) == "http" then
-        local ok, res = pcall(game.HttpGet, game, url)
-        if not ok then return nil, res end
-        if asset then return nil, "asset import needs a path and name" end
-        local okRun, out = runSource(res)
-        if not okRun then return nil, out end
-        return out
-    end
-
-    if crt and crt.Type == "file" then
-        if asset then return assetFrom(crt) end
-        return crt:read()
-    end
-
-    if name and crt and crt.Children then
-        for _, child in ipairs(crt.Children) do
-            if child.Name == name and child.Type == "file" then
-                if asset then return assetFrom(child) end
-                local data, err = child:read()
-                if not data then return nil, err end
-                if type(data) ~= "string" then return data end
-                local okRun, out = runSource(data)
-                if not okRun then return nil, out end
-                return out
+        if node ~= nil then
+            if getmetatable(node) == file then
+                return node:read()
+            elseif getmetatable(node) == service and node.Type == "folder" then
+                return node
             end
+            return nil, "esperado um arquivo ou pasta do service"
         end
-        return nil, "not found"
     end
-
-    return crt
 end
 
 return service
