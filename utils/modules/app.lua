@@ -1,231 +1,415 @@
-local service = {}
-local file = {}
-file.__index = file
-service.file = file
+local _env = {}
+_env.__root
+_env.__cache = {
+  url = {}
+}
+_env.__config = {
+  debug = true,
+  prefix_path = "."
+}
 
-local http = game:GetService("HttpService")
-local roots = {}
-
-local function runSource(src: string): (boolean, any)
-    local fn, err = loadstring(src)
-    if not fn then return false, err end
-    return pcall(fn)
-end
-
-local function resolve(root: any, path: string): any
-    local node = root
-    for part in string.gmatch(path, "[^/]+") do
-        local found = nil
-        for _, child in ipairs(node.Children or {}) do
-            if child.Name == part then
-                found = child
-                break
-            end
+setmetatable(_env, {
+    __index = function(self: any, k: any): any
+        local raw = rawget(_env, k)
+        if raw and raw ~= nil then 
+            return raw 
         end
-        if not found then return nil end
-        node = found
-    end
-    return node
-end
-
-local function assetFrom(node: any): (any, any)
-    if not getcustomasset then return nil, "getcustomasset unsupported" end
-    if node.Type ~= "file" then return nil, "not a file" end
-    local ok, res = pcall(getcustomasset, node.Path)
-    if not ok then return nil, res end
-    return res
-end
-
-setmetatable(service, {
-    __call = function(_, name: string)
-        return service.create(name)
+        return _env.__folder[k]
     end,
+    __call = function(self: any, name: string, configs: table?): any
+        if configs then 
+            configs = configs or {}
+            _env.__config.debug = configs.debug
+        end
+        return _env.__folder.create(name)
+    end
 })
 
-service.__index = function(self, k)
-    if rawget(service, k) then
-        return rawget(service, k)
+--services and variables
+local http = game:GetService("HttpService")
+local env_ = getgenv()
+
+--utility
+local function log(pst: string?, ...: any): any
+    if not _env.__config.debug then return nil end 
+    local presets = {
+        ["v"] = "ValueError: ",
+        ["t"] = "TypeError: ",
+        ["p"] = "ParameterError: ",
+        ["f"] = "FileError: ",
+        ["e"] = "EncodeError: ",
+        ["u"] = "UndefinedError: ",
+        ["s"] = "UnsupportedError: ",
+        ["n"] = ""
+    }
+
+    pst = pst or "n"
+    local args = {...}
+    local msg = #args > 0 and table.concat(args, " ") or "'msg' #2 parameter was not provided."
+    if not (makefolder and isfolder and writefile and isfile and appendfile) then 
+        return warn(presets["s"], "your executor is not supported.")
     end
+
+    if not isfolder("Logs") then 
+        makefolder("Logs")
+    end
+
+    if not isfile("Logs/logs.txt") then 
+        writefile("Logs/logs.txt", "--execution logs")
+    end
+      
+    local date_hour = DateTime.now()
+    local time = date_hour:FormatLocalTime("MM/DD/YY|HH:mm:ss", "en-us")      
+    local complete_msg = `{time} {(script and script.Name or "AppModule")}: {presets[pst]}{msg}\n`
+    appendfile("Logs/logs.txt", complete_msg)
+    warn(complete_msg)
+  return nil
+end
+
+local function clearReference(node: any): boolean
+    if not (node and node.Children) then return false, log("v", "'node' & 'Children' is nil.") end 
+    for _, child in ipairs(node.Children) do 
+        clearReference(child)
+        child.Parent = nil 
+        child.Exist = isfolder(child.Path)
+        if child.Children then child.Children = {} end 
+    end
+    node.Children = {}
+    return true
+end
+
+local utils = {
+  toPath = function(arg1: any, arg2: string): any
+      if not (arg1 and arg2) then return log("p", "parameters was not provided.") end 
+      if type(arg1) == "table" and type(arg2) == "string" then 
+          return `{arg1.Path}/{arg2}`
+      end 
+      if type(arg1) == "string" and type(arg2) == "string" then 
+          return arg1 ..arg2
+      end
+  end,
+  find = function(parent: any, dir: string): any
+      if not parent or not dir then return log("p", "parameter was not provided.") end 
+      if not parent.Children then return log("v", "'parent.Children' is nil.") end 
+      for i, child in ipairs(parent.Children) do 
+          if child.Name == dir then
+              return child, i
+          end
+      end
+      return nil
+  end, 
+  listChildren = function(parent: any, useTable: boolean): any
+      if not listfiles then return log("s", "function 'listfiles' doesn't exist in your executor.") end
+      if not parent then return log("p", "'parent' #1 parameter was not provided.") end 
+      if useTable then 
+          return parent.Children 
+      else
+           return listfiles(parent.Path)
+      end
+  end,
+  run = function(src: string)
+      if not src then return nil end 
+      local fn, err = pcall(loadstring(src)) 
+      if not fn then return nil end 
+      return err and err()
+  end,
+  resolvePath = function(path: string): any
+      local node = _env.__root 
+      local parts = string.split(path, "/")
+      for _, part in ipairs(parts) do 
+          node = utils.find(node, part)
+          if not node return nil end 
+      end
+      return node
+  end
+}
+
+--file methods
+local _file = {}
+_env.__file = _file
+_file.__type = "file"
+_file.__index = function(self: any, k: any): any
     local raw = rawget(self, k)
-    if raw ~= nil then
-        return raw
+    if raw and raw ~= nil then return raw end 
+    return _env.__file[k]
+end
+
+function _file.read(self: any): any
+    if not self.Exist then return false, log("f", `{self.Name} file doesn't exist.`) end 
+    return readfile(self.Path)
+end
+
+function _file.edit(self: any, content: string | table): boolean
+    if not self.Exist then return false, log("v", "this file doesn't exist") end
+    if not content or content == nil then return log("p", "'content' #1 parameter was not provided.") end 
+
+    local _con = content
+    if type(content) == "table" then 
+        local ok, res = pcall(function()
+            return http:JSONEncode(content)
+        end)
+       if not ok then return log("u", "failed while trying to encode table.", res) end 
+       _con = res
     end
-    local children = rawget(self, "Children")
-    if children then
-        for _, child in ipairs(children) do
-            if child.Name == k then
+    self.Content = _con or self.Content
+    writefile(self.Path, self.Content)
+    return true
+end
+
+function _file.append(self: any, content: any): boolean
+    if not self.Exist or not (content or content == "") then return false, log("p", "'content' #1 parameter was not provided.") end 
+    self.Content ..= (content or "")
+    appendfile(self.Path, content)
+    return true
+end
+
+function _file.delete(self: any): any
+    if not delfile then return log("s", "function 'delfile' doesn't exist in your executor.") end
+    if not isfile(self.Path) then return false end
+
+    local file, index = utils.find(self.Parent, self.Name)
+    delfile(self.Path)
+    log(nil, "deleting" ..self.Name, typeof(self))
+    table.remove(self.Parent.Children, index)
+    self.Exist = isfile(self.Path)
+    self.Parent = nil
+    self = nil
+    return true
+end
+
+function _file.toJSON(self: any, edit: boolean): any 
+    if not self then return log("v", "'self' is nil.") end 
+    if type(self.Content) ~= "table" then return log("t", "'Content' doesn't a table.") end
+    local ok, res = pcall(function()
+        return http:JSONEncode(self.Content)
+    end)
+    if not ok then return log("u", tostring(res)) end 
+    if edit then 
+        self:edit(res)
+    end
+    return tostring(res)
+end
+
+function _file.fromJSON(self: any, edit: boolean): any 
+    if not self then return log("v", "'self' is nil.") end 
+    local ok, res = pcall(function()
+        return http:JSONDecode(self.Content)
+    end)
+    if not ok then return log("u", tostring(res)) end 
+    if edit then 
+        self:edit(tostring(res))
+    end
+    return tostring(res)
+end
+
+--folder methods
+local _folder = {}
+_env.__folder = _folder
+_folder.__type = "folder"
+_folder.__index = function(self: any, k: any): any
+    local raw = rawget(self, k)
+    if raw and raw ~= nil then return raw end 
+    if _env.__folder[k] then return _env.__folder[k] end
+    if rawget(self, "Children") then 
+        for _, child in ipairs(rawget(self, "Children")) do 
+            if child.Name == k then 
                 return child
             end
         end
     end
-    return nil
 end
 
-function file.read(self: any): (any, any)
-    if not self then return nil, "no file" end
-    if (self.Source == nil or self.Source == "") and isfile and readfile and isfile(self.Path) then
-        local ok, res = pcall(readfile, self.Path)
-        if not ok then return nil, res end
-        self.Source = res
+function _folder.create(name: string): any
+    if not name or name == "" then return log("p", "'name' #1 parameter was not provided.") end 
+    if _env.__root.Name == name then return _env.__root end
+      
+    local root = setmetatable({}, _folder)
+    root.Name = name
+    root.Parent = nil
+    root.Level = 1
+    root.Path = name
+    root.Exist = isfolder(root.Path)
+    root.Children = {}
+
+    if root.Exist then 
+        root:mkdirs(utils.listChildren(root)) 
     end
-    if self.Type ~= "file" or not self.Source then return nil, "no source" end
-    if self.Encode then
-        local ok, res = pcall(http.JSONDecode, http, self.Source)
-        if not ok then return nil, res end
-        return res
+      
+    if not root.Exist then
+        makefolder(root.Path)
     end
-    return self.Source
+
+    _env.__root = root
+    return root
 end
 
-function file.add(self: any, content: string): boolean
-    self.Source = (self.Source or "") .. content
+function _folder.mkdir(self: any, name: string): any
+    if not name or name == "" then return log("p", "'name' #1 parameter was not provided.") end 
+    local path = utils.toPath(self, name)
+    if not path then return log("v", "'path' is nil.") end
+    local level = self.Level + 1
+
+    local folder = setmetatable({}, _folder)
+    folder.Name = name 
+    folder.Parent = self
+    folder.Level = level
+    folder.Path = path 
+    folder.Exist = isfolder(folder.Path)
+    folder.Children = {}
+    table.insert(self.Children, folder)
+      
+    if folder.Exist then 
+        folder:mkdirs(utils.listChildren(folder))
+    else
+        makefolder(folder.Path)
+    end
+
+    return folder
+end
+
+function _folder.wrfile(self: any, name: string, content: string?): any 
+    if not name or name == "" then return log("p", "'name' #1 parameter was not provided.") end
+    if typeof(self) == "file" then return log("t", "Invalid parent.") end 
+    local path = utils.toPath(self, name)
+      
+    local file = setmetatable({}, _file)
+    file.Name = name 
+    file.Parent = self
+    file.Path = path
+    file.Exist = isfile(file.Path)
+    file.Content = content or "print(\"hello, world!\")"
+
+    if not file.Exist then 
+        writefile(file.Path, file.Content)
+    end
+    table.insert(self.Children, file)
+    return file
+end
+
+function _folder.regfile(self: any, name: string): any
+    if not name or name == "" then return log("p", "'name' #1 parameter was not provided.") end
+    local path = utils.toPath(self, name)
+    if not path then return log("v", "'path' is nil.") end
+
+    local existing = utils.find(self, name)
+    if existing then return existing end
+
+    local file = setmetatable({}, _file)
+    file.Name = name
+    file.Parent = self
+    file.Path = path
+    file.Exist = isfile(path)
+    file.Content = ""
+
+    if file.Exist then
+        local ok, data = pcall(readfile, path)
+        file.Content = ok and data or ""
+    end
+
+    table.insert(self.Children, file)
+    return file
+end
+
+function _folder.mkdirs(self: any, paths: {string}): any
+    if not paths then return log("p", "'paths' #1 parameter was not provided.") end
+    if type(paths) ~= "table" then return log("t", "'paths' isn't a table.") end 
+      
+    local prefix = self.Path .. "/"
+    for _, path in ipairs(paths) do
+        if type(path) == "string" then
+            local rel = (path:gsub("\\", "/"))
+            if rel:sub(1, #prefix) == prefix then
+                rel = rel:sub(#prefix + 1)
+            end
+
+            local parts = {}
+            for _, p in ipairs(string.split(rel, "/")) do
+                if p ~= "" then table.insert(parts, p) end
+            end
+
+            local node: any = self
+            for i, part in ipairs(parts) do
+                local found: any = utils.find(node, part)
+                if not found then
+                    if i == #parts and isfile(utils.toPath(node, part)) then
+                        found = node:regfile(part)
+                        log(nil, `making {part} file.`)
+                    else
+                        found = node:mkdir(part)
+                        log(nil, `making {part} folder.`)
+                    end
+                    if not found then return log("v", "'found' is nil.") end
+                end
+                node = found
+            end
+        end
+    end
+end
+
+function _folder.delete(self: any): boolean
+    if not (delfolder and isfolder) then return false and log("s", "function 'delfolder' doesn't exist in your executor.") end 
+    if not self then return false end 
+
+    local parent, name, path = self.Parent, self.Name, self.Path 
+    log(nil, "deleting" ..name, typeof(self))
+    if isfolder(path) then 
+        delfolder(path)
+    end
+      
+    if parent and parent.Children then 
+        local _, index = utils.find(parent, name) 
+        if not index then return false end 
+        table.remove(parent.Children, index)
+    end
+    
+    if _env.__root == self then
+        _env.__root = nil 
+    end
+      
+    clearReference(self)
+    self.Parent = nil 
+    self.Exist = isfolder(self.Path)
     return true
 end
 
-function service.create(name: string): (any, any)
-    if roots[name] then return roots[name] end
-    if not (isfolder and makefolder) then return nil, "filesystem unsupported" end
-    local self = setmetatable({}, service)
-    self.Name = name
-    self.Path = name
-    self.Type = "folder"
-    self.Parent = nil
-    self.Children = {}
-    if not isfolder(name) then makefolder(name) end
-    roots[name] = self
-    return self
-end
-
-function service.mkchild(self: any, name: string): (any, any)
-    if not (isfolder and makefolder) then return nil, "filesystem unsupported" end
-    local path = self.Path .. "/" .. name
-    local child = setmetatable({}, service)
-    child.Name = name
-    child.Path = path
-    child.Type = "folder"
-    child.Parent = self
-    child.Children = {}
-    if not isfolder(path) then makefolder(path) end
-    table.insert(self.Children, child)
-    return child
-end
-
-function service.wrfile(self: any, name: string, content: any, json: boolean?): (any, any)
-    local path = self.Path .. "/" .. name
-    local data = content
-    if json then
-        local ok, res = pcall(http.JSONEncode, http, content)
-        if not ok then return nil, res end
-        data = res
-    end
-    if writefile then
-        local ok, res = pcall(writefile, path, data)
-        if not ok then return nil, res end
-    end
-    for _, c in ipairs(self.Children) do
-        if c.Name == name and c.Type == "file" then
-            c.Source = data
-            c.Encode = json or false
-            return c
+env_.import = function(...: any): any 
+    local _root = _env.__root
+    local args = {...}
+    local url, path, name
+      
+    for _, arg in ipairs(args) do 
+        if type(arg) == "string" then 
+            if arg:gmatch("^https?://") then 
+                url = arg 
+            elseif arg:find("/") or arg:find("\\") then
+                path = arg 
+            else 
+                name = arg 
+            end
+        else 
+             path = arg 
         end
     end
-    local newFile = setmetatable({}, file)
-    newFile.Name = name
-    newFile.Path = path
-    newFile.Type = "file"
-    newFile.Parent = self
-    newFile.Source = data or ""
-    newFile.Encode = json or false
-    table.insert(self.Children, newFile)
-    return newFile
+
+    if url and path and name then 
+        local ok, res = pcall(function()
+            return http:HttpGet(url)
+        end)
+        if not ok then return log("u", "Failed to download code from URL.", res) end 
+        local dir = type(path) == "string" and _root:mkdirs({path}) or path
+        dir:wrfile(name, res)
+        return utils.run(res)
+    elseif path and name then 
+        local dir = type(path) == string and utils.resolvePath(path) or path 
+        if not dir then return nil end 
+        return dir:read()
+    elseif url then
+        if _env.__cache.url[url] then return _env.__cache.url[url] end 
+        local ok, res = pcall(function()
+            return http:HttpGet(url)
+        end)
+        if not ok then return log("u", "Failed to download code from URL.", res) end 
+        _env.__cache.url[url] = res
+        return res
+    end
 end
-
-function service.mkdir(self: any, paths: {string}): (boolean, any)
-    for _, path in ipairs(paths) do
-        local node: any = self
-        for part in string.gmatch(path, "[^/]+") do
-            if node.Type ~= "folder" then
-                return false, "parent is not a folder"
-            end
-            local found = nil
-            for _, child in ipairs(node.Children) do
-                if child.Name == part then
-                    found = child
-                    break
-                end
-            end
-            if not found then
-                local err
-                found, err = node:mkchild(part)
-                if not found then return false, err end
-            end
-            node = found
-        end
-    end
-    return true, nil
-end
-
-getgenv().import = function(url: string?, path: string?, name: string?, asset: boolean?): any
-    local crt: any = nil
-
-    if type(path) == "string" and path ~= "" then
-        local rootName = string.match(path, "^[^/]+")
-        local root, err = service.create(rootName)
-        if not root then return nil, err end
-        local rest = string.match(path, "^[^/]+/(.+)$")
-        if rest then
-            local okDir, errDir = root:mkdir({ rest })
-            if not okDir then return nil, errDir end
-            crt = resolve(root, rest)
-            if not crt then return nil, "path not found" end
-        else
-            crt = root
-        end
-    else
-        crt = path
-    end
-
-    if url and crt and name then
-        local ok, res = pcall(game.HttpGet, game, url)
-        if not ok then return nil, res end
-        local f, err = crt:wrfile(name, res)
-        if not f then return nil, err end
-        if asset then return assetFrom(f) end
-        local okRun, out = runSource(f.Source)
-        if not okRun then return nil, out end
-        return out
-    end
-
-    if type(url) == "string" and url:sub(1, 4) == "http" then
-        local ok, res = pcall(game.HttpGet, game, url)
-        if not ok then return nil, res end
-        if asset then return nil, "asset import needs a path and name" end
-        local okRun, out = runSource(res)
-        if not okRun then return nil, out end
-        return out
-    end
-
-    if crt and crt.Type == "file" then
-        if asset then return assetFrom(crt) end
-        return crt:read()
-    end
-
-    if name and crt and crt.Children then
-        for _, child in ipairs(crt.Children) do
-            if child.Name == name and child.Type == "file" then
-                if asset then return assetFrom(child) end
-                local data, err = child:read()
-                if not data then return nil, err end
-                if type(data) ~= "string" then return data end
-                local okRun, out = runSource(data)
-                if not okRun then return nil, out end
-                return out
-            end
-        end
-        return nil, "not found"
-    end
-
-    return crt
-end
-
-return service
