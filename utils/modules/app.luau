@@ -386,6 +386,7 @@ function _folder.delete(self: any): boolean
     return true
 end
 
+env_._env = _env 
 env_.import = function(...: any): any
     local _root = _env.__root
     if not _root then
