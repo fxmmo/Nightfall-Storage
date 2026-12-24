@@ -435,3 +435,5 @@ env_.import = function(...: any): any
         return res
     end
 end
+
+return _env 
