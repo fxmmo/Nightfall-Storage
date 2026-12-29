@@ -4,8 +4,7 @@ _env.__cache = {
   url = {}
 }
 _env.__config = {
-  debug = true,
-  prefix_path = "."
+  debug = true
 }
 
 setmetatable(_env, {
