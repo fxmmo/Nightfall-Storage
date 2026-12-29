@@ -37,11 +37,11 @@ local function log(pst: string?, ...: any): any
         ["f"] = "FileError: ",
         ["e"] = "EncodeError: ",
         ["u"] = "UndefinedError: ",
-        ["s"] = "UnsupportedError: ",
-        ["n"] = ""
+        ["s"] = "UnsupportedError: "
     }
 
-    pst = pst or "n"
+    pst = pst or nil 
+    if not pst return end 
     local args = {...}
     local msg = #args > 0 and table.concat(args, " ") or "'msg' #2 parameter was not provided."
     if not (makefolder and isfolder and writefile and isfile and appendfile) then
