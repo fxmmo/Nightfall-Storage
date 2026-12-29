@@ -41,7 +41,7 @@ local function log(pst: string?, ...: any): any
     }
 
     pst = pst or nil 
-    if not pst return end 
+    if not pst then return end 
     local args = {...}
     local msg = #args > 0 and table.concat(args, " ") or "'msg' #2 parameter was not provided."
     if not (makefolder and isfolder and writefile and isfile and appendfile) then
@@ -437,4 +437,4 @@ env_.import = function(...: any): any
     end
 end
 
-return _env 
+local a = _env("Nightfall")
